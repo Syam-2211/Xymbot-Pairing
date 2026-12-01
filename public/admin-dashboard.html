@@ -321,6 +321,9 @@
                     <label for="admin-secret">Admin Secret Key</label>
                     <input type="password" id="admin-secret" placeholder="Enter master key..." required>
                 </div>
+                <div id="login-error"
+                    style="display: none; color: var(--accent-red); margin-top: 10px; font-size: 14px; font-weight: bold;">
+                </div>
                 <button type="submit" class="btn-primary">Login to Dashboard</button>
             </form>
         </div>
@@ -398,54 +401,102 @@
             document.getElementById('login-box').style.display = 'block';
         }
 
-        const res = await fetch('/api/admin/keys', { headers: getAdminHeaders() });
-        const data = await res.json();
+        async function verifyAdmin() {
+            const secret = (document.getElementById('admin-secret').value || '').trim();
+            const errEl = document.getElementById('login-error');
+            if (errEl) errEl.style.display = 'none';
 
-        if (res.status === 401) {
-            logoutAdmin();
-            alert('Session expired or unauthorized. Please sign in again.');
-            return;
+            if (!secret) {
+                if (errEl) {
+                    errEl.textContent = 'Please enter your admin secret key.';
+                    errEl.style.display = 'block';
+                }
+                return;
+            }
+
+            try {
+                const res = await fetch('/api/admin/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ secret })
+                });
+                const data = await res.json();
+
+                if (res.ok && data.success) {
+                    sessionStorage.setItem('xymbot_admin_secret', secret);
+                    document.getElementById('login-box').style.display = 'none';
+                    document.getElementById('dashboard-box').style.display = 'block';
+                    fetchKeys();
+                } else {
+                    const msg = data.error || `Access Denied (HTTP ${res.status})`;
+                    if (errEl) {
+                        errEl.textContent = msg;
+                        errEl.style.display = 'block';
+                    } else {
+                        alert(msg);
+                    }
+                }
+            } catch (err) {
+                const msg = `Connection error: ${err.message || 'Cannot reach server'}`;
+                if (errEl) {
+                    errEl.textContent = msg;
+                    errEl.style.display = 'block';
+                } else {
+                    alert(msg);
+                }
+            }
         }
 
-        const tbody = document.getElementById('keys-table-body');
-        tbody.innerHTML = '';
+        async function fetchKeys() {
+            try {
+                const res = await fetch('/api/admin/keys', { headers: getAdminHeaders() });
+                const data = await res.json();
 
-        if (data.keys && data.keys.length > 0) {
-            data.keys.forEach(k => {
-                const isExpired = k.expiresAt && new Date() > new Date(k.expiresAt);
-                const statusColor = isExpired
-                    ? 'var(--accent-red)'
-                    : (k.isActivated ? 'var(--success)' : 'var(--text-muted)');
-                const statusText = isExpired
-                    ? 'Expired'
-                    : (k.isActivated ? 'Active' : 'Unused');
+                if (res.status === 401) {
+                    logoutAdmin();
+                    alert('Session expired or unauthorized. Please sign in again.');
+                    return;
+                }
 
-                const row = document.createElement('tr');
-                row.innerHTML = `
+                const tbody = document.getElementById('keys-table-body');
+                tbody.innerHTML = '';
+
+                if (data.keys && data.keys.length > 0) {
+                    data.keys.forEach(k => {
+                        const isExpired = k.expiresAt && new Date() > new Date(k.expiresAt);
+                        const statusColor = isExpired
+                            ? 'var(--accent-red)'
+                            : (k.isActivated ? 'var(--success)' : 'var(--text-muted)');
+                        const statusText = isExpired
+                            ? 'Expired'
+                            : (k.isActivated ? 'Active' : 'Unused');
+
+                        const row = document.createElement('tr');
+                        row.innerHTML = `
                             <td></td>
                             <td></td>
                             <td></td>
                             <td></td>
                             <td><button type="button" class="action-btn btn-delete">Revoke</button></td>
                         `;
-                row.children[0].textContent = k.key;
-                row.children[1].textContent = k.boundSession || 'Unbound';
-                row.children[2].textContent = k.expiresAt ? new Date(k.expiresAt).toLocaleDateString() : 'N/A';
+                        row.children[0].textContent = k.key;
+                        row.children[1].textContent = k.boundSession || 'Unbound';
+                        row.children[2].textContent = k.expiresAt ? new Date(k.expiresAt).toLocaleDateString() : 'N/A';
 
-                const statusSpan = document.createElement('span');
-                statusSpan.style.color = statusColor;
-                statusSpan.textContent = statusText;
-                row.children[3].appendChild(statusSpan);
+                        const statusSpan = document.createElement('span');
+                        statusSpan.style.color = statusColor;
+                        statusSpan.textContent = statusText;
+                        row.children[3].appendChild(statusSpan);
 
-                row.children[4].querySelector('button').addEventListener('click', () => revokeKey(k._id));
-                tbody.appendChild(row);
-            });
-        } else {
-            tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--text-muted);">No license keys found in database.</td></tr>`;
-        }
+                        row.children[4].querySelector('button').addEventListener('click', () => revokeKey(k._id));
+                        tbody.appendChild(row);
+                    });
+                } else {
+                    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--text-muted);">No license keys found in database.</td></tr>`;
+                }
             } catch (err) {
-            console.error('Failed to load keys', err);
-        }
+                console.error('Failed to load keys', err);
+            }
         }
 
         async function generateKey() {

@@ -7,7 +7,9 @@ import { fileURLToPath } from 'url';
 import makeWASocket, {
     useMultiFileAuthState,
     delay,
-    DisconnectReason
+    DisconnectReason,
+    fetchLatestBaileysVersion,
+    Browsers
 } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode';
 import { verifyLicense, generateRandomKey, clientGenerateKey } from './src/licenseManager.js';
@@ -202,7 +204,17 @@ function normalizeSessionName(value) {
     return /^[a-z0-9][a-z0-9_-]{2,39}$/.test(name) ? name : null;
 }
 
-function startPairingSocket({ sessionId, sessionName, sessionFolder, state: initialAuthState, saveCreds: initialSaveCreds, generateQr }) {
+async function getBaileysVersion() {
+    try {
+        const { version } = await fetchLatestBaileysVersion();
+        return version;
+    } catch (err) {
+        console.warn('Could not fetch latest Baileys version, using default:', err.message);
+        return undefined;
+    }
+}
+
+function startPairingSocket({ sessionId, sessionName, sessionFolder, state: initialAuthState, saveCreds: initialSaveCreds, generateQr, version }) {
     let socket;
     let restartCount = 0;
     let completed = false;
@@ -218,9 +230,11 @@ function startPairingSocket({ sessionId, sessionName, sessionFolder, state: init
         });
 
         socket = makeWASocket({
+            ...(version ? { version } : {}),
             auth: authState,
             printQRInTerminal: false,
             logger: pino({ level: 'warn' }),
+            browser: Browsers.macOS('Desktop'),
             syncFullHistory: false,
         });
 
@@ -417,14 +431,18 @@ app.get('/pair', async (req, res) => {
             return res.status(409).json({ error: 'This custom session name is already in use.' });
         }
 
-        const { state, saveCreds } = await useMultiFileAuthState(sessionFolder);
+        const [{ state, saveCreds }, version] = await Promise.all([
+            useMultiFileAuthState(sessionFolder),
+            getBaileysVersion()
+        ]);
         const socket = startPairingSocket({
             sessionId,
             sessionName,
             sessionFolder,
             state,
             saveCreds,
-            generateQr: false
+            generateQr: false,
+            version
         });
 
         if (socket.authState.creds.registered) {
@@ -521,14 +539,18 @@ app.get('/qr', async (req, res) => {
             return res.status(409).json({ error: 'This custom session name is already in use.' });
         }
 
-        const { state, saveCreds } = await useMultiFileAuthState(sessionFolder);
+        const [{ state, saveCreds }, version] = await Promise.all([
+            useMultiFileAuthState(sessionFolder),
+            getBaileysVersion()
+        ]);
         startPairingSocket({
             sessionId,
             sessionName,
             sessionFolder,
             state,
             saveCreds,
-            generateQr: true
+            generateQr: true,
+            version
         });
 
         return res.json({ id: sessionId });

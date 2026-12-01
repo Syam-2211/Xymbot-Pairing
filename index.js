@@ -206,10 +206,11 @@ function normalizeSessionName(value) {
 
 async function getBaileysVersion() {
     try {
-        const { version } = await fetchLatestBaileysVersion();
+        const { version, isLatest } = await fetchLatestBaileysVersion();
+        console.log(`ℹ️ Using Baileys WA version: ${version.join('.')} (isLatest: ${isLatest})`);
         return version;
     } catch (err) {
-        console.warn('Could not fetch latest Baileys version, using default:', err.message);
+        console.warn('⚠️ Could not fetch latest Baileys version, using default:', err.message);
         return undefined;
     }
 }
@@ -357,6 +358,7 @@ _Powered by Xymbot_ 🚀`;
                         || lastDisconnect?.error?.statusCode
                         || (String(lastDisconnect?.error?.message || '').includes('515') ? 515 : null);
                     const detail = lastDisconnect?.error?.message || 'WhatsApp connection closed';
+                    console.error(`❌ Socket closed for ${sessionId} | statusCode=${statusCode} | detail=${detail}`);
                     const isRestartRequired = statusCode === 515
                         || statusCode === DisconnectReason?.restartRequired
                         || String(detail).includes('515')

@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import pino from 'pino';
 import mongoose from 'mongoose';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import { fileURLToPath } from 'url';
 import makeWASocket, {
     useMultiFileAuthState,
@@ -21,6 +22,10 @@ const app = express();
 const PORT = process.env.PORT || 8000;
 const HOST = '0.0.0.0';
 const ADMIN_SECRET = process.env.ADMIN_SECRET || 'binisha';
+const proxyAgent = process.env.PROXY_URL ? new HttpsProxyAgent(process.env.PROXY_URL) : undefined;
+if (proxyAgent) {
+    console.log('ℹ️ Proxy enabled for WhatsApp connections');
+}
 
 // ─── MONGODB SETUP ─────────────────────────────────────────────────────────
 if (process.env.MONGO_URI) {
@@ -232,6 +237,7 @@ function startPairingSocket({ sessionId, sessionName, sessionFolder, state: init
 
         socket = makeWASocket({
             ...(version ? { version } : {}),
+            ...(proxyAgent ? { agent: proxyAgent, fetchAgent: proxyAgent } : {}),
             auth: authState,
             printQRInTerminal: false,
             logger: pino({ level: 'warn' }),

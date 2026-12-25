@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import mongoose from 'mongoose';
 
 const licenseSchema = new mongoose.Schema({
@@ -12,32 +13,34 @@ const License = mongoose.models.License || mongoose.model('License', licenseSche
 
 export function generateRandomKey() {
     const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    let segment = () => Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+    let segment = () => Array.from({ length: 4 }, () => chars[randomInt(chars.length)]).join('');
     return `XYM-${segment()}-${segment()}-${segment()}`;
 }
 
 export async function verifyLicense(key, sessionId) {
     try {
-        const license = await License.findOne({ key });
+        let license = await License.findOne({ key });
         if (!license) {
             return { valid: false, message: 'Invalid license key.' };
         }
 
-        if (license.isActivated && license.boundSession && license.boundSession !== sessionId) {
-            return { valid: false, message: 'License key is already bound to another device/session.' };
-        }
-
-        if (license.expiresAt && new Date() > license.expiresAt) {
-            return { valid: false, message: 'License key has expired.' };
-        }
-
+        const validNow = doc => doc && (!doc.expiresAt || doc.expiresAt > new Date());
+        if (!validNow(license)) return { valid: false, message: 'License expired.' };
+        // A portal lookup must never consume or bind a key.
+        if (!sessionId) return { valid: true, message: license.isActivated ? 'Active' : 'Ready to activate', expiresAt: license.expiresAt };
+        if (!/^[a-f0-9]{32}$/.test(sessionId)) return { valid: false, message: 'Invalid session identity.' };
         if (!license.isActivated) {
-            license.isActivated = true;
-            license.boundSession = sessionId || 'default-session';
-            license.expiresAt = new Date(Date.now() + (license.durationDays * 24 * 60 * 60 * 1000));
-            await license.save();
+            const expiresAt = new Date(Date.now() + license.durationDays * 86400000);
+            const claimed = await License.findOneAndUpdate(
+                { _id: license._id, isActivated: false },
+                { $set: { isActivated: true, boundSession: sessionId, expiresAt } },
+                { new: true }
+            );
+            license = claimed || await License.findById(license._id);
         }
-
+        if (!validNow(license) || license.boundSession !== sessionId) {
+            return { valid: false, message: 'License unavailable for this session. Contact the administrator.' };
+        }
         return { valid: true, message: 'License verified successfully.', expiresAt: license.expiresAt };
     } catch (err) {
         console.error('License Verification Error:', err);

@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta name="description" content="Check the status of your Xymbot license.">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Xymbot • License & Key Journal</title>
@@ -249,7 +250,7 @@
 
         <form id="license-form">
             <div class="input-group">
-                <label>Enter Your License Key:</label>
+                <label for="license-key-input">Enter Your License Key:</label>
                 <input type="text" id="license-key-input" class="pen-input" placeholder="XYM-XXXX-XXXX-XXXX" required>
             </div>
             <button type="submit" class="stamp-btn" id="verify-btn">Verify License Key</button>
@@ -335,7 +336,7 @@
             verifyBtn.disabled = true;
 
             try {
-                const res = await fetch(`/api/verify-license?key=${encodeURIComponent(key)}`);
+                const res = await fetch('/api/license-status', { method: 'POST', body: new URLSearchParams({ key }) });
                 const data = await res.json();
                 resultBox.style.display = 'block';
                 if (data.valid) {

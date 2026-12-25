@@ -13,4 +13,6 @@ services:
       - key: MONGO_URI
         sync: false
       - key: ADMIN_SECRET
-        value: binisha
+        sync: false
+      - key: SESSION_ENCRYPTION_KEY
+        sync: false

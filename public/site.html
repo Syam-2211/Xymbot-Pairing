@@ -2,6 +2,7 @@
 <html lang="en">
 
 <head>
+    <meta name="description" content="Pair your WhatsApp account with Xymbot using a pairing code or QR code.">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Xymbot • Pair Portal</title>
@@ -403,18 +404,19 @@
 
         <div class="tabs">
             <button class="tab-btn active" onclick="switchTab('pair')">01. Pairing Code</button>
-            <button class="tab-btn" onclick="switchTab('qr')">02. QR Generate</button>
+            <button class="tab-btn" onclick="switchTab('qr')">02. QR Code</button>
         </div>
 
         <div id="pair-content" class="tab-content active">
+            <p>Only link your own account. Keep pairing codes private. Linking saves your session on this service.</p>
             <form id="pair-form">
                 <div class="input-group">
-                    <label>Session Name :</label>
+                    <label for="pair-custom">Session Name :</label>
                     <input type="text" id="pair-custom" class="pen-input" placeholder="e.g. sneha-bot" required>
                 </div>
                 <div class="input-group">
-                    <label>Phone Digits:</label>
-                    <input type="tel" id="pair-phone" class="pen-input" placeholder="e.g. 919876543210" required>
+                    <label for="pair-phone">WhatsApp number with country code (digits only)</label>
+                    <input type="tel" inputmode="numeric" pattern="[1-9][0-9]{6,14}" id="pair-phone" class="pen-input" placeholder="e.g. 919876543210" required>
                 </div>
                 <button type="submit" class="stamp-btn" id="pair-submit-btn"> Generate Code</button>
             </form>
@@ -434,10 +436,10 @@
         <div id="qr-content" class="tab-content">
             <form id="qr-form">
                 <div class="input-group">
-                    <label>Session Name :</label>
+                    <label for="qr-custom">Session Name :</label>
                     <input type="text" id="qr-custom" class="pen-input" placeholder="e.g. sneha-bot" required>
                 </div>
-                <button type="submit" class="stamp-btn" id="qr-submit-btn"> QR Stamp</button>
+                <button type="submit" class="stamp-btn" id="qr-submit-btn"> Generate QR Code</button>
             </form>
 
             <div id="qr-result" class="result-box">
@@ -549,7 +551,7 @@
 
             try {
                 const params = new URLSearchParams({ phone, custom });
-                const res = await fetch(`/pair?${params}`);
+                const res = await fetch('/pair', { method: 'POST', body: params });
                 const data = await res.json();
                 if (data.id) {
                     if (data.code) {
@@ -612,20 +614,20 @@
             updateConnectionStatus(statusEl, 'connecting', 'Connecting to WhatsApp...');
 
             try {
-                const res = await fetch(`/qr?custom=${encodeURIComponent(custom)}`);
+                const res = await fetch('/qr', { method: 'POST', body: new URLSearchParams({ custom }) });
                 const data = await res.json();
                 if (data.id) {
                     pollSessionStatus(data.id, statusEl);
                 } else {
                     showAlert("QR Error", data.error || 'Failed to initialize session.');
                     updateConnectionStatus(statusEl, 'error', data.error || 'Failed to initialize session.');
-                    submitBtn.innerText = "Render QR Stamp";
+                    submitBtn.innerText = "Render Generate QR Code";
                     submitBtn.disabled = false;
                 }
             } catch (err) {
                 showAlert("Connection Error", "Could not connect to session manager.");
                 updateConnectionStatus(statusEl, 'error', 'Could not connect to the session manager.');
-                submitBtn.innerText = "Render QR Stamp";
+                submitBtn.innerText = "Render Generate QR Code";
                 submitBtn.disabled = false;
             }
         });
@@ -636,7 +638,7 @@
             const submitBtn = document.getElementById('qr-submit-btn');
             let qrRendered = false;
             resultBox.style.display = 'block';
-            qrImgContainer.innerHTML = '<p style="font-family:Caveat; font-size:18px;">Drawing QR Stamp...</p>';
+            qrImgContainer.innerHTML = '<p style="font-family:Caveat; font-size:18px;">Drawing Generate QR Code...</p>';
 
             const interval = setInterval(async () => {
                 try {
@@ -653,13 +655,13 @@
                     updateConnectionStatus(statusEl, data.status, data.message || 'Waiting for WhatsApp to link this device...');
                     if (data.status === 'connected') {
                         clearInterval(interval);
-                        submitBtn.innerText = "Render QR Stamp";
+                        submitBtn.innerText = "Render Generate QR Code";
                         submitBtn.disabled = false;
                     } else if (data.status === 'error') {
                         clearInterval(interval);
                         showAlert("Session Error", data.error || "Failed to load QR code.");
                         updateConnectionStatus(statusEl, 'error', data.error || 'Failed to connect to WhatsApp.');
-                        submitBtn.innerText = "Render QR Stamp";
+                        submitBtn.innerText = "Render Generate QR Code";
                         submitBtn.disabled = false;
                     }
                 } catch (err) {

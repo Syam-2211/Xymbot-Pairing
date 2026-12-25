@@ -24,7 +24,6 @@ const app = express();
 const PORT = process.env.PORT || 8000;
 const HOST = '0.0.0.0';
 const ADMIN_SECRET = process.env.ADMIN_SECRET?.trim();
-if (!ADMIN_SECRET || ADMIN_SECRET.length < 24) console.warn('Admin disabled. Set a strong ADMIN_SECRET of at least 24 characters.');
 const proxyAgent = process.env.PROXY_URL ? new HttpsProxyAgent(process.env.PROXY_URL) : undefined;
 if (proxyAgent) {
     console.log('ℹ️ Proxy enabled for WhatsApp connections');

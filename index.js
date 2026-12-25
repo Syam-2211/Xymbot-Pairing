@@ -1,3 +1,5 @@
+import { encryptionReady, protectSession, limitRequests, Pairings } from './src/safety.js';
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -21,7 +23,8 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 8000;
 const HOST = '0.0.0.0';
-const ADMIN_SECRET = process.env.ADMIN_SECRET || 'binisha';
+const ADMIN_SECRET = process.env.ADMIN_SECRET?.trim();
+if (!ADMIN_SECRET || ADMIN_SECRET.length < 24) console.warn('Admin disabled. Set a strong ADMIN_SECRET of at least 24 characters.');
 const proxyAgent = process.env.PROXY_URL ? new HttpsProxyAgent(process.env.PROXY_URL) : undefined;
 if (proxyAgent) {
     console.log('ℹ️ Proxy enabled for WhatsApp connections');
@@ -53,11 +56,39 @@ const licenseSchema = new mongoose.Schema({
 }, { timestamps: true });
 const License = mongoose.models.License || mongoose.model('License', licenseSchema);
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+if (process.env.TRUST_PROXY_HOPS === '1') app.set('trust proxy', 1);
+app.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    res.set('Referrer-Policy', 'no-referrer');
+    res.set('X-Content-Type-Options', 'nosniff');
+    next();
+});
+app.use(['/pair', '/qr'], limitRequests(6));
+app.use('/api/admin/login', limitRequests(6));
+app.use('/api/admin', limitRequests(60));
+app.use('/api/client-generate-key', limitRequests(2, 3600000));
+app.use(['/api/verify-license', '/api/license-status'], limitRequests(60));
+app.use(express.json({ limit: '8kb' }));
+app.use(express.urlencoded({ extended: false, limit: '8kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-const activePairings = new Map();
+const activePairings = new Pairings();
+function beginPairing(res) {
+    if (!encryptionReady()) {
+        res.status(503).json({ error: 'Session storage is not configured.' });
+        return null;
+    }
+    if (activePairings.size >= 40) {
+        res.status(503).json({ error: 'Pairing is busy. Please retry later.' });
+        return null;
+    }
+    try {
+        return activePairings.begin(id => fs.mkdtempSync(path.join('/tmp', 'xym-' + id + '-')), cleanupFolder);
+    } catch {
+        res.status(503).json({ error: 'Temporary storage unavailable.' });
+        return null;
+    }
+}
 
 function cleanupFolder(folderPath) {
     if (!folderPath) return;
@@ -84,9 +115,9 @@ function extractAdminSecret(req) {
     if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
         return authHeader.slice(7).trim();
     }
-    if (typeof req.query?.secret === 'string' && req.query.secret.trim()) {
-        return req.query.secret.trim();
-    }
+
+
+
     if (typeof req.body?.secret === 'string' && req.body.secret.trim()) {
         return req.body.secret.trim();
     }
@@ -95,7 +126,7 @@ function extractAdminSecret(req) {
 
 function requireAdmin(req, res, next) {
     const providedSecret = extractAdminSecret(req);
-    if (!providedSecret || providedSecret !== ADMIN_SECRET) {
+    if (!ADMIN_SECRET || ADMIN_SECRET.length < 24 || !providedSecret || providedSecret !== ADMIN_SECRET) {
         return res.status(401).json({ success: false, error: 'Unauthorized: Invalid or missing admin secret.' });
     }
     return next();
@@ -103,7 +134,7 @@ function requireAdmin(req, res, next) {
 
 app.post('/api/admin/login', (req, res) => {
     const secret = extractAdminSecret(req);
-    if (!secret || secret !== ADMIN_SECRET) {
+    if (!ADMIN_SECRET || ADMIN_SECRET.length < 24 || !secret || secret !== ADMIN_SECRET) {
         return res.status(401).json({ success: false, error: 'Access Denied: Incorrect Admin Key!' });
     }
     return res.json({ success: true, message: 'Admin authenticated.' });
@@ -174,15 +205,19 @@ app.get('/admin', (req, res) => {
 });
 
 // ─── CLIENT LICENSE ROUTES ─────────────────────────────────────────────────
-app.get('/api/verify-license', async (req, res) => {
+app.post(['/api/verify-license', '/api/license-status'], async (req, res) => {
     try {
-        const key = (req.query.key || '').trim();
+        const key = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
+        const session = req.path === '/api/license-status' ? null : req.body?.session;
+        if (req.path !== '/api/license-status' && (typeof session !== 'string' || !/^[a-f0-9]{32}$/.test(session))) {
+            return res.status(400).json({ valid: false, message: 'Session identity required.' });
+        }
         if (!key) {
             return res.status(400).json({ valid: false, message: 'License key is required.' });
         }
         if (!ensureMongoReady(res, 'Database unavailable for license verification.')) return;
 
-        const result = await verifyLicense(key, 'general-check');
+        const result = await verifyLicense(key, session);
         return res.json({ valid: result.valid, message: result.message, expiresAt: result.expiresAt });
     } catch (err) {
         console.error('Verify error:', err);
@@ -229,7 +264,12 @@ function startPairingSocket({ sessionId, sessionName, sessionFolder, state: init
     let saveCredentials = Promise.resolve();
     let saveError;
 
+    activePairings.attach(sessionId, () => {
+        completed = true;
+        try { socket?.ws.close(); } catch {}
+    });
     const start = () => {
+        if (completed) return;
         activePairings.set(sessionId, {
             status: restartCount ? 'linking' : 'connecting',
             message: restartCount ? 'Reconnecting to WhatsApp...' : 'Connecting to WhatsApp...'
@@ -248,6 +288,7 @@ function startPairingSocket({ sessionId, sessionName, sessionFolder, state: init
         const currentSocket = socket;
 
         currentSocket.ev.on('creds.update', (update) => {
+            if (completed || currentSocket !== socket) return;
             saveCredentials = saveCredentials
                 .then(() => saveCredsHandler(update))
                 .catch((error) => {
@@ -279,7 +320,7 @@ function startPairingSocket({ sessionId, sessionName, sessionFolder, state: init
                     await saveCredentials;
                     if (saveError) throw new Error('Could not save WhatsApp session credentials');
                     await delay(3000);
-
+                    if (completed || currentSocket !== socket) return;
                     const files = fs.readdirSync(sessionFolder);
                     const sessionObj = {};
                     for (const file of files) {
@@ -289,16 +330,16 @@ function startPairingSocket({ sessionId, sessionName, sessionFolder, state: init
                     }
 
                     const base64Session = Buffer.from(JSON.stringify(sessionObj)).toString('base64');
-                    const finalSessionId = 'XYMBOT~' + base64Session;
+                    const protectedData = protectSession(sessionName, base64Session);
 
                     if (!process.env.MONGO_URI || mongoose.connection.readyState !== 1) {
                         throw new Error('MongoDB is required to save named pairing sessions.');
                     }
 
                     await Session.create({
-                        sessionId: finalSessionId,
+                        sessionId: randomUUID(),
                         sessionName,
-                        sessionData: base64Session
+                        sessionData: protectedData
                     });
 
                     completed = true;
@@ -348,7 +389,7 @@ _Powered by Xymbot_ 🚀`;
                             });
                         }
 
-                        console.log(`✅ Welcome messages sent to ${pairedNumber}`);
+                        console.log('Welcome messages sent.');
                     } catch (msgErr) {
                         console.error('⚠️ Could not send welcome messages:', msgErr.message);
                         // Non-fatal — session is still saved
@@ -402,8 +443,8 @@ _Powered by Xymbot_ 🚀`;
                 cleanupFolder(sessionFolder);
                 activePairings.set(sessionId, {
                     status: 'error',
-                    error: error.message || 'Failed to complete session.',
-                    message: error.message || 'Failed to complete session.'
+                    error: 'Failed to complete session.',
+                    message: 'Failed to complete session.'
                 });
             }
         });
@@ -414,22 +455,23 @@ _Powered by Xymbot_ 🚀`;
     return start();
 }
 
-app.get('/pair', async (req, res) => {
-    let phone = req.query.phone;
+app.post('/pair', async (req, res) => {
+    let phone = req.body?.phone;
     if (!phone) return res.status(400).json({ error: 'Phone number is required' });
-    phone = String(phone).replace(/[^0-9]/g, '');
-    if (phone.length < 7) return res.status(400).json({ error: 'Enter a valid phone number with country code.' });
+    if (typeof phone !== 'string' || !/^[1-9][0-9]{6,14}$/.test(phone)) {
+        return res.status(400).json({ error: 'Enter 7–15 digits including country code.' });
+    }
 
-    const sessionName = normalizeSessionName(req.query.custom);
+    const sessionName = normalizeSessionName(req.body?.custom);
     if (!sessionName) {
         return res.status(400).json({ error: 'Enter a valid custom session name (3-40 alphanumeric chars).' });
     }
 
     if (!ensureMongoReady(res, 'MongoDB is required for named sessions.')) return;
 
-    const sessionId = 'session-' + Date.now();
-    const sessionFolder = path.join('/tmp', sessionId);
-    fs.mkdirSync(sessionFolder, { recursive: true });
+    const job = beginPairing(res);
+    if (!job) return;
+    const { sessionId, sessionFolder } = job;
     activePairings.set(sessionId, { status: 'connecting', message: 'Connecting to WhatsApp...' });
 
     try {
@@ -454,7 +496,7 @@ app.get('/pair', async (req, res) => {
         });
 
         if (socket.authState.creds.registered) {
-            cleanupFolder(sessionFolder);
+            activePairings.delete(sessionId);
             return res.status(400).json({ error: 'Session already registered.' });
         }
 
@@ -520,24 +562,24 @@ app.get('/pair', async (req, res) => {
         return res.json({ code: pairingCode, id: sessionId });
     } catch (error) {
         console.error(`Pairing failed for ${sessionId}:`, error);
-        cleanupFolder(sessionFolder);
-        const errMsg = error.message || 'Failed to generate code.';
+        activePairings.delete(sessionId);
+        const errMsg = 'Failed to generate code. Please try again.';
         activePairings.set(sessionId, { status: 'error', error: errMsg, message: errMsg });
-        return res.status(502).json({ error: errMsg, id: sessionId });
+        return res.status(502).json({ error: errMsg });
     }
 });
 
-app.get('/qr', async (req, res) => {
-    const sessionName = normalizeSessionName(req.query.custom);
+app.post('/qr', async (req, res) => {
+    const sessionName = normalizeSessionName(req.body?.custom);
     if (!sessionName) {
         return res.status(400).json({ error: 'Enter a valid custom session name (3-40 alphanumeric chars).' });
     }
 
     if (!ensureMongoReady(res, 'MongoDB is required for named sessions.')) return;
 
-    const sessionId = 'qr-' + Date.now();
-    const sessionFolder = path.join('/tmp', sessionId);
-    fs.mkdirSync(sessionFolder, { recursive: true });
+    const job = beginPairing(res);
+    if (!job) return;
+    const { sessionId, sessionFolder } = job;
     activePairings.set(sessionId, { status: 'connecting', message: 'Initializing QR session...' });
 
     try {
@@ -564,8 +606,8 @@ app.get('/qr', async (req, res) => {
         return res.json({ id: sessionId });
     } catch (error) {
         console.error(`QR initialization failed for ${sessionId}:`, error);
-        cleanupFolder(sessionFolder);
-        const errMsg = error.message || 'Failed to initialize QR session.';
+        activePairings.delete(sessionId);
+        const errMsg = 'Failed to initialize QR session.';
         activePairings.set(sessionId, { status: 'error', error: errMsg, message: errMsg });
         return res.status(500).json({ error: errMsg });
     }
@@ -574,7 +616,7 @@ app.get('/qr', async (req, res) => {
 app.get('/status', (req, res) => {
     const id = req.query.id;
     if (!id || !activePairings.has(id)) {
-        return res.json({ status: 'not_found', message: 'Session not found.' });
+        return res.json({ status: 'error', error: 'Pairing expired. Start again.', message: 'Pairing expired.' });
     }
     return res.json(activePairings.get(id));
 });
@@ -584,3 +626,4 @@ app.listen(PORT, HOST, () => {
 });
 
 export default app;
+

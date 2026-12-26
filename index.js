@@ -126,7 +126,10 @@ function extractAdminSecret(req) {
 function requireAdmin(req, res, next) {
     const providedSecret = extractAdminSecret(req);
     if (!ADMIN_SECRET || !providedSecret || providedSecret !== ADMIN_SECRET) {
-        
+        return res.status(401).json({
+            success: false,
+            error: 'Unauthorized: Invalid admin password.'
+        });
     }
     return next();
 }

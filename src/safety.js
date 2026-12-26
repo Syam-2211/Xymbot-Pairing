@@ -1,16 +1,21 @@
-import { randomUUID, randomBytes, createCipheriv } from 'node:crypto';
+import { randomUUID, randomBytes, createCipheriv, scryptSync } from 'node:crypto';
 
 export function encryptionReady() {
-    return /^[a-f0-9]{64}$/i.test(process.env.SESSION_ENCRYPTION_KEY || '');
+    return (process.env.SESSION_ENCRYPTION_KEY || '').trim().length >= 16;
 }
 
 export function protectSession(name, data) {
     if (!encryptionReady()) throw new Error('Session encryption is not configured');
     const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', Buffer.from(process.env.SESSION_ENCRYPTION_KEY, 'hex'), iv);
+    const secret = process.env.SESSION_ENCRYPTION_KEY.trim();
+    // Keep existing raw hex keys and the v1 format byte-compatible.
+    const salt = /^[a-f0-9]{64}$/i.test(secret) ? null : randomBytes(16);
+    const key = salt ? scryptSync(secret, salt, 32) : Buffer.from(secret, 'hex');
+    const cipher = createCipheriv('aes-256-gcm', key, iv);
     cipher.setAAD(Buffer.from(name));
     const payload = Buffer.concat([cipher.update(data, 'utf8'), cipher.final()]);
-    return ['v1', iv.toString('base64'), cipher.getAuthTag().toString('base64'), payload.toString('base64')].join('.');
+    const prefix = salt ? ['v2', salt.toString('base64')] : ['v1'];
+    return [...prefix, iv.toString('base64'), cipher.getAuthTag().toString('base64'), payload.toString('base64')].join('.');
 }
 
 // Single-instance limits. Never accept a user-provided client IP directly.
